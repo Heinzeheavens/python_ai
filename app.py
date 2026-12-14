@@ -1,3 +1,5 @@
+import base64
+import io
 import os
 import re
 import zipfile
@@ -101,6 +103,40 @@ def clean_text(raw: str) -> str:
     return raw.encode("utf-8", errors="ignore").decode("utf-8", errors="ignore").strip()
 
 
+def extract_docx_bytes(raw_bytes: bytes) -> str:
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    paragraphs = []
+    for para in root.iter(f"{ns}p"):
+        texts = [node.text for node in para.iter(f"{ns}t") if node.text]
+        if texts:
+            paragraphs.append("".join(texts))
+    return clean_text("\n".join(paragraphs))
+
+
+def read_cv_bytes(b64_data: str, filename: str) -> str:
+    try:
+        raw = base64.b64decode(b64_data)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 CV content")
+
+    ext = os.path.splitext(filename.strip())[1].lower()
+
+    if ext == ".pdf":
+        with fitz.open(stream=raw, filetype="pdf") as doc:
+            return clean_text("\n".join(page.get_text("text") for page in doc))
+
+    if ext == ".docx":
+        return extract_docx_bytes(raw)
+
+    if ext == ".txt":
+        return clean_text(raw.decode("utf-8", errors="ignore"))
+
+    raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext}")
+
+
 def read_cv_file(file_ref: str) -> str:
     safe_name = os.path.basename(file_ref.strip())
     path = os.path.join(CV_STORAGE, safe_name)
@@ -114,16 +150,8 @@ def read_cv_file(file_ref: str) -> str:
             return clean_text("\n".join(page.get_text("text") for page in doc))
 
     if ext == ".docx":
-        with zipfile.ZipFile(path) as zf:
-            xml_bytes = zf.read("word/document.xml")
-        root = ET.fromstring(xml_bytes)
-        ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-        paragraphs = []
-        for para in root.iter(f"{ns}p"):
-            texts = [node.text for node in para.iter(f"{ns}t") if node.text]
-            if texts:
-                paragraphs.append("".join(texts))
-        return clean_text("\n".join(paragraphs))
+        with open(path, "rb") as f:
+            return extract_docx_bytes(f.read())
 
     if ext == ".txt":
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
@@ -211,7 +239,6 @@ def extract_education_details(text: str) -> Dict[str, str]:
     if inst_match:
         institution = re.sub(r"\s+", " ", inst_match.group(1)).strip(" ,.-")
 
-    # Look for graduation year near education keywords
     edu_section = ""
     sec_match = re.search(r"(?:EDUCATION|ACADEMIC|QUALIFICATIONS)(.{0,500})", text, flags=re.IGNORECASE | re.DOTALL)
     if sec_match:
@@ -313,10 +340,14 @@ async def extract_cv(request: Request, x_ai_token: Optional[str] = Header(defaul
         data = {}
 
     target = str(data.get("file_path") or data.get("filename") or data.get("path") or "").strip()
-    if not target:
-        raise HTTPException(status_code=400, detail="Missing file_path")
+    file_b64 = str(data.get("file_content_b64") or "").strip()
 
-    text = read_cv_file(target)
+    if file_b64:
+        text = read_cv_bytes(file_b64, target or "cv.pdf")
+    elif target:
+        text = read_cv_file(target)
+    else:
+        raise HTTPException(status_code=400, detail="Missing file_path or file_content_b64")
 
     tech_skills = match_skill_list(text, TECHNICAL_SKILLS)
     soft_skills = match_skill_list(text, SOFT_SKILLS)
@@ -330,7 +361,7 @@ async def extract_cv(request: Request, x_ai_token: Optional[str] = Header(defaul
 
     return {
         "ok": True,
-        "filename": os.path.basename(target),
+        "filename": os.path.basename(target) if target else "cv.pdf",
         "extracted_text": text,
         "text": text,
         # Categorization & Skills
@@ -370,7 +401,11 @@ async def match_cv(request: Request, x_ai_token: Optional[str] = Header(default=
 
     cv_text = clean_text(str(data.get("cv_text") or ""))
     file_path = str(data.get("file_path") or data.get("filename") or "").strip()
-    if not cv_text and file_path:
+    file_b64 = str(data.get("file_content_b64") or "").strip()
+
+    if not cv_text and file_b64:
+        cv_text = read_cv_bytes(file_b64, file_path or "cv.pdf")
+    elif not cv_text and file_path:
         cv_text = read_cv_file(file_path)
 
     raw_req = data.get("required_skills") or []
