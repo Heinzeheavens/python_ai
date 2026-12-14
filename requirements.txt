@@ -1,0 +1,8 @@
+fastapi==0.115.12
+uvicorn[standard]==0.34.0
+pymupdf==1.25.5
+python-docx==1.1.2
+scikit-learn==1.6.1
+spacy==3.8.4
+python-multipart==0.0.20
+mysql-connector-python==9.2.0

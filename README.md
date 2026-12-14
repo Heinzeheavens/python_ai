@@ -1,0 +1,2 @@
+# Local AI service
+Create a virtual environment, install `requirements.txt`, then set `AI_SERVICE_TOKEN` to a long random secret and `CV_STORAGE` to the absolute `storage/cvs` directory. Run `uvicorn app:app --host 127.0.0.1 --port 8010`. The service uses PyMuPDF, python-docx and scikit-learn TF-IDF; it does not call OpenAI or external AI APIs. `/extract` and `/match` require the `X-AI-Token` header. Keep the service bound to localhost or a private network. This starter exposes analysis endpoints; connect a PHP queue worker before enabling automatic screening at scale.
